@@ -6,7 +6,20 @@ import { useCallback, useEffect, useState } from "preact/hooks";
 export default function () {
   render(<Extension />, document.body);
 }
-console.log("Named Day Delivery Extension V2 Loaded");
+
+console.log("Named Day Delivery Extension V2 Loaded--");
+
+// Single, shared date formatter (local date, not UTC) — used everywhere.
+const formatDate = (date) => {
+  if (date == null) {
+    return "";
+  }
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+};
+
 function Extension() {
   // Set a function to handle updating a metafield
   const { applyMetafieldChange } = shopify;
@@ -45,9 +58,6 @@ function Extension() {
     let selectedDate = new Date();
     selectedDate.setDate(selectedDate.getDate() + 2);
 
-    // Helper function to format date as YYYY-MM-DD
-    const formatDate = (d) => d.toISOString().split("T")[0];
-
     // Step 2: Loop until we find a date not in the blocked list
     while (
       blockedDates.includes(formatDate(selectedDate)) ||
@@ -60,51 +70,44 @@ function Extension() {
     // Step 3: Return the available date
     return formatDate(selectedDate);
   }
-const updateDeliveryDate = useCallback(async (newDate) => {
-  if (delivery_date_cart?.metafield?.value === newDate) {
-    return;
-  }
 
-  await applyMetafieldChange({
-    type: "updateCartMetafield",
-    metafield: {
-      namespace: metafieldNamespace,
-      key: metafieldKey,
-      type: metafieldType,
-      value: newDate,
-    },
-  });
-}, [applyMetafieldChange, delivery_date_cart?.metafield?.value]);
- 
-
-  const handleChangeDate = useCallback(
-    async (event) => {
-      const newDate = event.target.value;
-      // console.log("handleChangeDate called with:", newDate);
-      if (selectedDate !== newDate) {
-        setSelectedDate(newDate);
+  const updateDeliveryDate = useCallback(
+    async (newDate) => {
+      if (delivery_date_cart?.metafield?.value === newDate) {
+        return;
       }
-      // console.log("Selected date:", newDate);
-      // NEW API: updateCartMetafield
-      const result = await applyMetafieldChange({
+
+      return applyMetafieldChange({
         type: "updateCartMetafield",
         metafield: {
           namespace: metafieldNamespace,
           key: metafieldKey,
-          type: metafieldType, // "date" (or "single_line_text_field")
-          value: newDate, // YYYY-MM-DD
+          type: metafieldType,
+          value: newDate,
         },
       });
+    },
+    [applyMetafieldChange, delivery_date_cart?.metafield?.value]
+  );
+
+  const handleChangeDate = useCallback(
+    async (event) => {
+      const newDate = event.target.value;
+      if (selectedDate !== newDate) {
+        setSelectedDate(newDate);
+      }
+
+      const result = await updateDeliveryDate(newDate);
 
       if (result?.type === "error") {
         console.error("Failed to set cart metafield:", result.message);
       }
     },
-    [applyMetafieldChange]
+    [updateDeliveryDate]
   );
 
   const deliveryGroupList = shopify.target.value;
-  // console.log("selected date after every change:", selectedDate);
+
   /* Guard against duplicate rendering of `shipping-option-list.render-after` target for one-time purchase and subscription sections.
    * Calling `applyMetafieldChange()` on the same namespace-key pair from duplicated extensions would otherwise cause an overwrite of the metafield value.
    * Instead of guarding, another approach would be to prefix the metafield key when calling `applyMetafieldChange()`.
@@ -120,51 +123,46 @@ const updateDeliveryDate = useCallback(async (newDate) => {
   const titleArray = delivery_method_names?.metafield?.value
     ? JSON.parse(delivery_method_names.metafield.value)
     : [];
+  const selectedHandle = deliveryGroups
+  .map(g => g.selectedDeliveryOption?.handle)
+  .find(Boolean);
 
-  const isNamedDaySelected = () => {
-    const expressHandles = new Set(
-      deliveryGroups.flatMap(({ deliveryOptions }) =>
-        deliveryOptions
-          .filter(({ title }) => titleArray.includes(title))
-          .map(({ handle }) => handle)
-      )
-    );
-    return deliveryGroups.some(({ selectedDeliveryOption }) =>
-      expressHandles.has(selectedDeliveryOption?.handle)
-    );
-  };
-
+  const eligible = deliveryGroups.some(({ deliveryOptions }) =>
+    deliveryOptions.some(
+      ({ handle, title }) => handle === selectedHandle && titleArray.includes(title)
+    )
+  );
 
   useEffect(() => {
-  if (!isNamedDaySelected()) return;
-  if (!blocked_dates?.metafield?.value) return;
+    if (!eligible) return;
+    if (!blocked_dates?.metafield?.value) return;
 
-  try {
-    const blocked = JSON.parse(blocked_dates.metafield.value);
+    try {
+      const blocked = JSON.parse(blocked_dates.metafield.value);
 
-    setListDates(blocked);
+      setListDates(blocked);
 
-    // Prefer the value already stored on the cart, if any.
-    const existing = delivery_date_cart?.metafield?.value;
+      // Prefer the value already stored on the cart, if any.
+      const existing = delivery_date_cart?.metafield?.value;
 
-    const next =
-      existing && !blocked.includes(existing)
-        ? existing
-        : getNextAvailableDate(blocked);
+      const next =
+        existing && !blocked.includes(existing)
+          ? existing
+          : getNextAvailableDate(blocked);
 
-    if (selectedDate !== next) {
-      setSelectedDate(next);
+      if (selectedDate !== next) {
+        setSelectedDate(next);
+      }
+
+      // Only update Shopify if the metafield is actually different.
+      if (delivery_date_cart?.metafield?.value !== next) {
+        updateDeliveryDate(next);
+      }
+    } catch (error) {
+      console.error("Error parsing blocked_dates metafield:", error);
     }
+  }, [eligible, blocked_dates, delivery_date_cart]);
 
-    // Only update Shopify if the metafield is actually different.
-    if (delivery_date_cart?.metafield?.value !== next) {
-      updateDeliveryDate(next);
-    }
-
-  } catch (error) {
-    console.error("Error parsing blocked_dates metafield:", error);
-  }
-}, [blocked_dates, delivery_date_cart]);
   const clearMetafield = useCallback(() => {
     return applyMetafieldChange({
       type: "removeCartMetafield",
@@ -173,27 +171,22 @@ const updateDeliveryDate = useCallback(async (newDate) => {
     });
   }, [applyMetafieldChange]);
 
-  
-useEffect(() => {
-  if (isNamedDaySelected()) return;
+  useEffect(() => {
 
-  if (selectedDate !== null) {
-    setSelectedDate(null);
-  }
+     if (eligible) return;
+     setSelectedDate(null);
 
-  if (delivery_date_cart?.metafield?.value) {
-    clearMetafield();
-  }
-}, [
-  delivery_date_cart?.metafield?.value,
-  deliveryGroups,
-]);
+    if (delivery_date_cart?.metafield?.value) {
+      clearMetafield();
+    }
+  }, [eligible, delivery_date_cart?.metafield?.value, deliveryGroups, clearMetafield]);
+
   const tomorrowDate = formatDate(new Date(Date.now() + 86400000));
   const disallowedDates = [...list_dates, `--${tomorrowDate}`]
     .filter(Boolean)
     .join(",");
 
-  return isNamedDaySelected() && list_dates.length > 0 ? (
+  return eligible && list_dates.length > 0 ? (
     <>
       <s-heading>Select a date for delivery</s-heading>
       <s-date-picker
@@ -205,14 +198,3 @@ useEffect(() => {
     </>
   ) : null;
 }
-
-const formatDate = (date) => {
-  if (date != null) {
-    const year = date.getFullYear();
-    const month = String(date.getMonth() + 1).padStart(2, "0");
-    const day = String(date.getDate()).padStart(2, "0");
-    return `${year}-${month}-${day}`;
-  } else {
-    return console.log("Date is null or undefined");
-  }
-};
